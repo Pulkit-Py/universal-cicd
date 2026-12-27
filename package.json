@@ -1,0 +1,21 @@
+{
+  "name": "universal-cicd",
+  "version": "1.0.0",
+  "description": "Push to GitHub, deploy on your own server. A small, zero-dependency webhook receiver with a durable queue.",
+  "type": "module",
+  "bin": { "universal-cicd": "bin/universal-cicd.js" },
+  "exports": { ".": "./src/index.js" },
+  "files": ["bin", "src", "templates", "CHANGELOG.md"],
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node bin/universal-cicd.js start",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": ["deploy", "deployment", "webhook", "github", "github-webhook", "cicd", "continuous-deployment", "self-hosted", "vps", "systemd"],
+  "author": "Pulkit Saini (https://github.com/Pulkit-Py)",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/Pulkit-Py/universal-cicd.git" },
+  "bugs": "https://github.com/Pulkit-Py/universal-cicd/issues",
+  "homepage": "https://github.com/Pulkit-Py/universal-cicd#readme",
+  "publishConfig": { "access": "public" }
+}

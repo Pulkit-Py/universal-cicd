@@ -1,0 +1,29 @@
+name: Publish to npm
+
+# Uses npm trusted publishing, so no npm token is stored in GitHub.
+# npm needs the package to exist first: publish 1.0.0 by hand once, then add
+# this workflow as the package's trusted publisher on npmjs.com.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm test
+      - name: Check that the release tag matches package.json
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test "${TAG#v}" = "$(node -p 'require("./package.json").version')"
+      - run: npm publish

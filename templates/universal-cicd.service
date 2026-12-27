@@ -1,0 +1,24 @@
+[Unit]
+Description=Universal CI/CD GitHub webhook receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@@USER@@
+WorkingDirectory=@@DIRECTORY@@
+# systemd reads this as root, so the file can stay private to root.
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=@@NODE@@ @@CLI@@ start --config @@CONFIG@@
+Restart=on-failure
+RestartSec=3
+# The queue is saved in /var/lib/universal-cicd.
+StateDirectory=universal-cicd
+StateDirectoryMode=0700
+# On stop, let a running deployment finish for up to 60 seconds.
+KillMode=mixed
+TimeoutStopSec=90
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
