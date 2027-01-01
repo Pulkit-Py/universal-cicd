@@ -42,26 +42,6 @@ current="$DEPLOY_ROOT/current"
 exec 9>"$DEPLOY_ROOT/deploy.lock"
 flock -n 9 || { echo "Another deployment is already running" >&2; exit 1; }
 
-git -C "$SOURCE" fetch --no-tags origin "$BRANCH"
-tip=$(git -C "$SOURCE" rev-parse FETCH_HEAD)
-is_ancestor() { git -C "$SOURCE" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
-
-if ! is_ancestor "$sha" "$tip"; then
-  echo "Commit $sha is no longer on $BRANCH; skipping"
-  exit 0
-fi
-
-previous=""
-if [[ -L "$current" && -d "$current" ]]; then
-  previous=$(readlink -f "$current")
-  live=$(git -C "$previous" rev-parse HEAD)
-  # After a force push the live commit may have left the branch. Then deploy anyway.
-  if is_ancestor "$sha" "$live" && is_ancestor "$live" "$tip"; then
-    echo "Commit $sha is already live, or older than the live release"
-    exit 0
-  fi
-fi
-
 remove_release() {
   git -C "$SOURCE" worktree remove --force "$1" 2>/dev/null || rm -rf -- "$1"
   git -C "$SOURCE" worktree prune
@@ -93,6 +73,72 @@ run_step() {
   step_status=$status
 }
 
+# Write before switching current. The symlink alone does not mean that restart
+# and health checking finished. Never source this file: it contains data only.
+pending="$DEPLOY_ROOT/pending-deployment"
+record_activation() {
+  printf '%s\n%s\n' "$sha" "$previous" > "$pending.tmp"
+  mv -f -- "$pending.tmp" "$pending"
+}
+
+recover_activation() {
+  [[ -f "$pending" ]] || return 0
+  local -a saved
+  mapfile -t saved < "$pending"
+  if (( ${#saved[@]} != 2 )); then
+    echo "Invalid pending deployment record; manual recovery required" >&2
+    return 1
+  fi
+  local interrupted="$releases/${saved[0]}"
+  local restore="${saved[1]}"
+  if [[ ! "${saved[0]}" =~ ^[a-f0-9]{40}$ ]] ||
+     [[ -n "$restore" && ( ! -d "$restore" || "$restore" == "$interrupted" ) ]]; then
+    echo "Invalid pending deployment record; manual recovery required" >&2
+    return 1
+  fi
+
+  echo "Recovering interrupted activation of ${saved[0]}"
+  if [[ -n "$restore" ]]; then
+    point_current_to "$restore"
+    release="$restore"
+    run_step restart
+    if (( step_status != 0 )) || ! healthy; then
+      echo "Restoring the previous release failed; keeping recovery record" >&2
+      return 1
+    fi
+  else
+    # The first release has no previous application to restart.
+    rm -f -- "$current"
+  fi
+  remove_release "$interrupted"
+  rm -f -- "$pending"
+  release="$releases/$sha"
+}
+
+# Recover even if a newer job is now first in the queue, or the branch moved.
+# Keep the record until the previous release has been restarted and checked.
+recover_activation
+
+git -C "$SOURCE" fetch --no-tags origin "$BRANCH"
+tip=$(git -C "$SOURCE" rev-parse FETCH_HEAD)
+is_ancestor() { git -C "$SOURCE" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }
+
+if ! is_ancestor "$sha" "$tip"; then
+  echo "Commit $sha is no longer on $BRANCH; skipping"
+  exit 0
+fi
+
+previous=""
+if [[ -L "$current" && -d "$current" ]]; then
+  previous=$(readlink -f "$current")
+  live=$(git -C "$previous" rev-parse HEAD)
+  # After a force push the live commit may have left the branch. Then deploy anyway.
+  if is_ancestor "$sha" "$live" && is_ancestor "$live" "$tip"; then
+    echo "Commit $sha is already live, or older than the live release"
+    exit 0
+  fi
+fi
+
 # A leftover folder from an interrupted deployment may be incomplete.
 if [[ -e "$release" ]]; then remove_release "$release"; fi
 git -C "$SOURCE" worktree prune
@@ -105,23 +151,16 @@ if (( step_status != 0 )); then
   exit 1
 fi
 
+record_activation
 point_current_to "$release"
 run_step restart
 if (( step_status != 0 )) || ! healthy; then
-  if [[ -n "$previous" ]]; then
-    echo "Release failed; restoring $previous" >&2
-    point_current_to "$previous"
-    failed="$release"
-    release="$previous"
-    run_step restart
-    (( step_status == 0 )) || echo "Restarting the previous release also failed" >&2
-    remove_release "$failed"
-  else
-    echo "First release failed; there is no previous release to restore" >&2
-    rm -f -- "$current"
-  fi
+  recover_activation
   exit 1
 fi
+
+# Only a completed restart and health check make this activation successful.
+rm -f -- "$pending"
 
 # Delete old releases, but never the live one or the one before it.
 touch "$release"

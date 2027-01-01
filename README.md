@@ -115,6 +115,10 @@ The command also receives `DEPLOY_SERVICE`, `DEPLOY_SHA` and `DEPLOY_BRANCH`. Ru
 4. If that fails, restores the previous release and restarts it.
 5. Deletes old releases, keeping the last five.
 
+If activation is interrupted after the link changes, the next run restores and health-checks the previous release before trying again. Recovery progress is stored in `pending-deployment` under the deploy root. If restoring the previous release fails, the script exits unsuccessfully and keeps that record for the next attempt.
+
+Existing generated scripts must be updated to receive template fixes; updating the receiver package alone does not replace them.
+
 Point your app's own systemd unit at `/srv/my-app-deploy/current`. Database migrations are not rolled back. You can use any other script or program as the `command` instead.
 
 ## How it behaves

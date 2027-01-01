@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Recover interrupted release activations before retrying deployment, preserving the previous release until restart and health checking succeed.
+
 ## 1.0.0
 
 First public release.

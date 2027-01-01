@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import test from "node:test"
 import { init } from "../src/init.js"
@@ -117,4 +117,131 @@ test("refuses bad input and an unedited script", (t) => {
   assert.equal(app.deploy("$(id)").status, 1)
   writeFileSync(app.script, readFileSync(app.script, "utf8").replace(/^build\(\) \{[^]*?^\}/m, 'build() {\n  return 1\n}'))
   assert.equal(app.deploy(app.first).status, 1)
+})
+
+function interruptActivation(app) {
+  const original = readFileSync(app.script, 'utf8')
+  writeFileSync(app.script, original.replace('  mv -Tf "$DEPLOY_ROOT/current.next" "$current"', () => '  mv -Tf "$DEPLOY_ROOT/current.next" "$current"\n  kill -KILL "$$"'))
+  return () => writeFileSync(app.script, original)
+}
+
+test('recovers an activation interrupted after switching current', (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: '2' })
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(second).signal, 'SIGKILL')
+  restore()
+  assert.equal(app.live(), '2')
+  assert.equal(app.restarts(), '1')
+  const retry = app.deploy(second)
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.equal(app.live(), '2')
+  assert.equal(app.restarts(), '112')
+})
+
+test('an interrupted bad release still rolls back on retry', (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: '2', 'fail-restart': '' })
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(second).signal, 'SIGKILL')
+  restore()
+  assert.equal(app.deploy(second).status, 1)
+  assert.equal(app.live(), '1')
+  assert.deepEqual(app.releases(), [app.first])
+})
+
+test('an interrupted first activation can be retried', (t) => {
+  const app = setUp(t)
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(app.first).signal, 'SIGKILL')
+  restore()
+  const retry = app.deploy(app.first)
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.equal(app.restarts(), '1')
+})
+
+
+test('keeps the recovery record when restoring the previous release fails', (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: '2' })
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(second).signal, 'SIGKILL')
+  restore()
+  const failure = join(app.root, 'releases', app.first, 'fail-restart')
+  writeFileSync(failure, '')
+  assert.equal(app.deploy(second).status, 1)
+  assert.equal(app.live(), '1')
+  assert.ok(existsSync(join(app.root, 'pending-deployment')))
+  rmSync(failure)
+  const retry = app.deploy(second)
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.equal(app.live(), '2')
+  assert.equal(existsSync(join(app.root, 'pending-deployment')), false)
+})
+
+test('recovers when interrupted during health checking and rolls back an unhealthy retry', (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: '2', 'fail-health': '' })
+  const original = readFileSync(app.script, 'utf8')
+  writeFileSync(app.script, original.replace(/^healthy\(\) \{[^]*?^\}/m, () => 'healthy() {\n  kill -KILL "$$"\n}'))
+  assert.equal(app.deploy(second).signal, 'SIGKILL')
+  writeFileSync(app.script, original.replace(/^healthy\(\) \{[^]*?^\}/m, 'healthy() {\n  test ! -e "$release/fail-health"\n}'))
+  assert.equal(app.deploy(second).status, 1)
+  assert.equal(app.live(), '1')
+  assert.equal(existsSync(join(app.root, 'pending-deployment')), false)
+  assert.deepEqual(app.releases(), [app.first])
+})
+
+test('recovers an incomplete activation before deploying a newer queued commit', (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: '2' })
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(second).signal, 'SIGKILL')
+  restore()
+  const third = app.commit({ version: '3' })
+  const result = app.deploy(third)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(app.live(), '3')
+  assert.equal(app.restarts(), '113')
+})
+
+test("keeps recovery pending until the restored release is healthy", (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const second = app.commit({ version: "2" })
+  const restore = interruptActivation(app)
+  assert.equal(app.deploy(second).signal, "SIGKILL")
+  restore()
+  const original = readFileSync(app.script, "utf8")
+  writeFileSync(app.script, original.replace(/^healthy\(\) \{[^]*?^\}/m, 'healthy() {\n  test ! -e "$release/fail-health"\n}'))
+  const failure = join(app.root, "releases", app.first, "fail-health")
+  writeFileSync(failure, "")
+  assert.equal(app.deploy(second).status, 1)
+  assert.equal(app.live(), "1")
+  assert.ok(existsSync(join(app.root, "pending-deployment")))
+  rmSync(failure)
+  assert.equal(app.deploy(second).status, 0)
+  assert.equal(app.live(), "2")
+  assert.equal(existsSync(join(app.root, "pending-deployment")), false)
+})
+
+test("refuses a malformed recovery record without changing the live release", (t) => {
+  const app = setUp(t)
+  assert.equal(app.deploy(app.first).status, 0)
+  const pending = join(app.root, "pending-deployment")
+  for (const contents of ["invalid\n", "../outside\n\n", `${app.first}\n/does-not-exist\n`]) {
+    writeFileSync(pending, contents)
+    const result = app.deploy(app.first)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /manual recovery required/)
+    assert.equal(app.live(), "1")
+    assert.equal(readFileSync(pending, "utf8"), contents)
+  }
+  rmSync(pending)
+  assert.equal(app.deploy(app.first).status, 0)
 })
